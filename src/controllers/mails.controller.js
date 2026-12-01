@@ -1905,8 +1905,8 @@ const generateZonesHTML = (zones, lang = "es") => {
   const createZoneHTML = (zone) => {
     if (!zone || !zone.name) return "";
 
-    // Web en el idioma del email (el español va sin prefijo)
-    let url = webUrl("", lang);
+    // Ruta en español; al final se pasa a la web en el idioma del email
+    let url = "";
 
     // Función auxiliar para normalizar slugs (solo como salvavidas)
     const formatSlug = (text) =>
@@ -1934,6 +1934,8 @@ const generateZonesHTML = (zones, lang = "es") => {
     } else {
       url += `/residencial/madrid/inmuebles`;
     }
+
+    url = webUrl(url, lang);
 
     return `<td style="width: 33.33%; vertical-align:top;">
     <table role="presentation" style="margin: 0 auto; border: 1px solid #ccc; border-radius: 3px; width: 100%; height: 70px; overflow: hidden; font-family: Helvetica, Arial, sans-serif;">

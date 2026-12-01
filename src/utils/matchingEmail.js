@@ -11,6 +11,7 @@
 const mongoose = require("mongoose");
 const { DEFAULT_LANG, ENTITIES, localizeDocument } = require("../i18n");
 const { getPropertyUrl } = require("./utils");
+const { localizeWebPath } = require("./localizedWebPaths");
 
 const TEXTS = {
   es: {
@@ -140,9 +141,12 @@ const formatEmailValue = (value, ref, lang = DEFAULT_LANG) => {
   return `${num} m<sup>2</sup>`;
 };
 
-// URL de la web en un idioma (el español va sin prefijo)
+// URL de la web en un idioma (el español va sin prefijo; en los demás, la
+// ruta con las palabras de cada idioma: /en/residential/...)
 const webUrl = (path, lang = DEFAULT_LANG) =>
-  `${process.env.FRONTEND_URL}${lang === DEFAULT_LANG ? "" : `/${lang}`}${path}`;
+  lang === DEFAULT_LANG
+    ? `${process.env.FRONTEND_URL}${path}`
+    : `${process.env.FRONTEND_URL}/${lang}${localizeWebPath(path, lang)}`;
 
 const adWebUrl = (ad, lang) => webUrl(getPropertyUrl(ad), lang);
 
