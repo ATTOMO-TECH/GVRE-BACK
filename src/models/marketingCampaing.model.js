@@ -17,6 +17,12 @@ const marketingCampaignSchema = new Schema(
       type: Object, // O Schema.Types.Mixed si prefieres
       required: false,
     },
+    // Versiones en otros idiomas: { en: { subject, htmlBody, design, status, … } }
+    // (ver utils/campaignTranslation.js)
+    translations: {
+      type: Object,
+      required: false,
+    },
   },
   {
     timestamps: true,

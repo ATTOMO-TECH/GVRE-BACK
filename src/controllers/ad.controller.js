@@ -686,7 +686,7 @@ const adGetMatchedRequests = async (req, res, next) => {
       {
         path: "requestContact",
         select:
-          "fullName company email contactComments notReceiveCommunications",
+          "fullName company email contactComments notReceiveCommunications language",
       },
       {
         path: "requestZone",

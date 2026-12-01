@@ -9,6 +9,36 @@ const {
 } = require("../utils/utils");
 const Consultant = require("../models/consultant.model");
 const Contact = require("./../models/contact.model");
+const {
+  getMatchingEmailTexts,
+  getUnsubscribePageTexts,
+  formatEmailValue,
+  adWebUrl,
+  webUrl,
+  buildLocalizedBody,
+} = require("../utils/matchingEmail");
+const { getContactLanguage } = require("../utils/contactLanguage");
+
+// Idioma con el que se está montando el HTML de un email. Las plantillas se
+// montan de forma síncrona, así que basta con fijarlo justo antes y
+// restaurarlo después (ver `renderInLang`).
+let RENDER_LANG = "es";
+const renderInLang = (lang, build) => {
+  const previous = RENDER_LANG;
+  RENDER_LANG = lang;
+  try {
+    return build();
+  } finally {
+    RENDER_LANG = previous;
+  }
+};
+
+// Idioma de cada contacto, leído de la base de datos
+const getContactLanguages = async (ids) => {
+  const valid = ids.filter((id) => id && mongoose.Types.ObjectId.isValid(String(id)));
+  const contacts = await Contact.find({ _id: { $in: valid } }).select("language").lean();
+  return new Map(contacts.map((c) => [String(c._id), getContactLanguage(c)]));
+};
 
 // --- 1. IMPORTACIONES DE AWS SES v3 ---
 const { SESClient } = require("@aws-sdk/client-ses");
@@ -27,37 +57,7 @@ const transporter = nodemailer.createTransport({
 });
 
 // 1. FUNCIÓN AUXILIAR (El "cerebro" centralizado)
-const getFormattedValue = (value, ref) => {
-  // Por si acaso llega un valor nulo o indefinido
-  if (value === undefined || value === null) return "Sin datos";
-
-  const isPrice = ref === "sale" || ref === "rent";
-
-  // Límite máximo
-  if (value === 999999999) return "Valor máx.";
-
-  // Valores a cero
-  if (value === 0) return isPrice ? "Sin precio" : "Sin datos";
-
-  // Formateo de números válidos
-  if (isPrice) {
-    // Para precios: sin decimales (evita arrastrar errores de coma flotante,
-    // p. ej. 30000.079999999998) y separador de miles con espacio
-    const formattedNum = Math.round(Number(value))
-      .toString()
-      .replace(/\B(?=(\d{3})+(?!\d))/g, " ");
-    return `${formattedNum} ${ref === "sale" ? "€" : "€/mes"}`;
-  } else {
-    // Para superficies: máximo 2 decimales (con coma) y separador de miles con punto
-    const [intPart, decPart] = (Math.round(Number(value) * 100) / 100)
-      .toString()
-      .split(".");
-    const formattedNum =
-      intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ".") +
-      (decPart ? `,${decPart}` : "");
-    return `${formattedNum} m<sup>2</sup>`;
-  }
-};
+const getFormattedValue = (value, ref) => formatEmailValue(value, ref, RENDER_LANG);
 
 // 2. TUS FUNCIONES PRINCIPALES (Ahora súper limpias)
 const maskTemplate = (value, ref) => {
@@ -75,13 +75,20 @@ const sendAdsToContact = async (req, res) => {
   const updatedConsultant = await Consultant.findOne({
     _id: req.body.consultant._id,
   });
+  // Idioma del contacto y textos/anuncios en ese idioma
+  const contactId = req.body.contact?._id || req.body.contact;
+  const lang =
+    (await getContactLanguages([contactId])).get(String(contactId)) ||
+    getContactLanguage(req.body.contact);
+  const { body } = await buildLocalizedBody(req.body, lang);
+  const T = getMatchingEmailTexts(lang);
   const createAdsRows = (ads) => {
     return ads.map((ad) => {
       const pathFile = ad.images.main.split(" ").join("%20");
       const part = pathFile.split("/");
       const primeraParte = part[3];
       const path = pathFile.substring(pathFile.indexOf(primeraParte));
-      const adUrl = `${process.env.FRONTEND_URL}${getPropertyUrl(ad)}`;
+      const adUrl = adWebUrl(ad, lang);
 
       return `${
         ad.adDirectionSelected !== undefined
@@ -161,7 +168,7 @@ const sendAdsToContact = async (req, res) => {
                                   : "https://images.assetsdelivery.com/compings_v2/pavelstasevich/pavelstasevich1811/pavelstasevich181101031.jpg"
                               }"
                               width="600px"
-                              alt="Imagen de anuncio"
+                              alt="${T.alt.adImage}"
                               style="display:block; font-size: 0px; margin:auto"
                                                           />
                           </a>
@@ -197,7 +204,7 @@ const sendAdsToContact = async (req, res) => {
                             color: #2b363d;
                           "
                         >
-                          ref ${ad.adReference}<span>&nbsp;</span>
+                          ${T.ref} ${ad.adReference}<span>&nbsp;</span>
                         </td>
                       </tr>
                       <tr>
@@ -239,7 +246,7 @@ const sendAdsToContact = async (req, res) => {
                               target="_blank"
                               data-saferedirecturl="https://www.google.com/url?q="
                               style=" text-align:center; text-decoration: none; color: inherit; cursor: pointer; font-weight: bold; padding: 8px; border: 1px solid #2b363d"
-                              >Ver en web</a
+                              >${T.viewOnWeb}</a
                             >
                             <span>&nbsp;</span>
                             <br /><br />
@@ -257,7 +264,7 @@ const sendAdsToContact = async (req, res) => {
                                     width="25px"
                                     height="25px"
                                     src="https://img.icons8.com/ios/25/000000/surface.png"
-                                    alt="Superficie parcela"
+                                    alt="${T.alt.plot}"
                                     style="display:block; font-size: 0px; margin: 0px auto"
                                                                       />
                                 </th>`
@@ -271,7 +278,7 @@ const sendAdsToContact = async (req, res) => {
                                     width="25px"
                                     height="25px"
                                     src="https://img.icons8.com/dotty/25/000000/structural.png"
-                                    alt="Superficie construida"
+                                    alt="${T.alt.built}"
                                     style="display:block; font-size: 0px; margin: 0px auto"
                                                                       />
                                 </th>`
@@ -284,7 +291,7 @@ const sendAdsToContact = async (req, res) => {
                                     width="25px"
                                     height="25px"
                                     src="https://img.icons8.com/glyph-neue/25/000000/swimming-pool.png"
-                                    alt="Piscinas exteriores"
+                                    alt="${T.alt.pool}"
                                     style="display:block; font-size: 0px; margin: 0px auto"
                                                                       />
                                 </th>`
@@ -298,7 +305,7 @@ const sendAdsToContact = async (req, res) => {
                                     width="25px"
                                     height="25px"
                                     src="https://img.icons8.com/external-kiranshastry-lineal-kiranshastry/25/000000/external-bathtub-hygiene-kiranshastry-lineal-kiranshastry-2.png"
-                                    alt="Baños"
+                                    alt="${T.alt.baths}"
                                     style="display:block; font-size: 0px; margin: 0px auto"
                                                                       />
                                 </th>`
@@ -312,7 +319,7 @@ const sendAdsToContact = async (req, res) => {
                                     width="25px"
                                     height="25px"
                                     src="https://img.icons8.com/ios/25/000000/empty-bed.png"
-                                    alt="Habitaciones"
+                                    alt="${T.alt.beds}"
                                     style="display:block; font-size: 0px; margin: 0px auto"
                                                                       />
                                 </th>`
@@ -409,17 +416,18 @@ const sendAdsToContact = async (req, res) => {
 
   const zonesHTML =
     updatedConsultant?.consultantEmailSignZones &&
-    generateZonesHTML(updatedConsultant?.consultantEmailSignZones);
+    generateZonesHTML(updatedConsultant?.consultantEmailSignZones, lang);
 
   const transporter = nodemailer.createTransport({
     service: "Gmail",
     auth: {
-      user: `${req.body.consultant.consultantEmail}`,
+      user: `${body.consultant.consultantEmail}`,
       pass: req.consultantToken,
     },
   });
 
-  transporter.verify(function (error, success) {
+  // En la vista previa no hace falta conectar con el correo
+  if (!body.preview) transporter.verify(function (error, success) {
     if (error) {
       console.log(error);
     } else {
@@ -428,17 +436,17 @@ const sendAdsToContact = async (req, res) => {
   });
 
   const bccWithTag = getTaggedEmail(
-    req.body.consultant.consultantEmail,
+    body.consultant.consultantEmail,
     "peticiones",
   );
 
-  const mailOptions = {
-    from: `"${req.body.consultant.fullName}" <${req.body.consultant.consultantEmail}>`,
-    to: `${req.body.contact.email}`,
-    subject: `${req.body.subject}`,
+  const mailOptions = renderInLang(lang, () => ({
+    from: `"${body.consultant.fullName}" <${body.consultant.consultantEmail}>`,
+    to: `${body.contact.email}`,
+    subject: `${body.subject}`,
     bcc: bccWithTag,
     headers: {
-      "List-Unsubscribe": `<${process.env.BACKEND_URL}/mails/unsubscribe/${req.body.contact._id}>`,
+      "List-Unsubscribe": `<${process.env.BACKEND_URL}/mails/unsubscribe/${body.contact._id}>`,
       "X-Mailer": "GVRE-CRM",
     },
     html: `<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
@@ -702,7 +710,7 @@ const sendAdsToContact = async (req, res) => {
                         >
                           <img
                             src="${process.env.BACKEND_URL}/Logo.png"
-                            alt="${req.body.consultant.position}"
+                            alt="${body.consultant.position}"
                             border="0"
                             width="70"
                             height="35"
@@ -728,26 +736,26 @@ const sendAdsToContact = async (req, res) => {
                           "
                         >
                           <div style="max-width:600px; margin:auto">
-                            ${req.body.messageP1}
+                            ${body.messageP1}
                           </div>
                           <div style="max-width:600px; margin:auto"><br /></div>
                           <div style="max-width:600px; margin:auto">
-                            ${req.body.messageP2}
+                            ${body.messageP2}
                           </div>
                           <div style="max-width:600px; margin:auto"><br /></div>
                           <div style="max-width:600px; margin:auto">
-                            ${req.body.messageP3}
+                            ${body.messageP3}
                           </div>
                           <div style="max-width:600px; margin:auto"><br /></div>
                           <span>&nbsp;</span>
                           <span>&nbsp;</span>
-                          ${createAdsRows(req.body.ads)}
+                          ${createAdsRows(body.ads)}
                           <div style="max-width:600px; margin:auto">
-                            ${req.body.messageGoodbyeP1}
+                            ${body.messageGoodbyeP1}
                           </div>
                           <div style="max-width:600px; margin:auto"><br /></div>
                           <div style="max-width:600px; margin:auto">
-                            ${req.body.messageGoodbyeP2}
+                            ${body.messageGoodbyeP2}
                           </div>
                           <table cellpadding="0" cellspacing="0" border="0" style="border-spacing: 0px; width: 100%;">
                             <tbody style="width: 100%;">
@@ -785,8 +793,8 @@ const sendAdsToContact = async (req, res) => {
                                 >
                                   <img
                                     src="${
-                                      req.body.consultant.avatar
-                                        ? req.body.consultant.avatar
+                                      body.consultant.avatar
+                                        ? body.consultant.avatar
                                         : `${process.env.BACKEND_URL}/Logo.png`
                                     }"
                                     alt="Agent portrait"
@@ -806,31 +814,31 @@ const sendAdsToContact = async (req, res) => {
                                     "
                                                                       />
                                   <br />
-                                  <b>${req.body.consultant.fullName}</b>
+                                  <b>${body.consultant.fullName}</b>
                                   <br />
                                   ${
-                                    req.body.consultant.profession
-                                      ? `${req.body.consultant.position} | ${req.body.consultant.profession}`
-                                      : `${req.body.consultant.position}`
+                                    body.consultant.profession
+                                      ? `${body.consultant.position} | ${body.consultant.profession}`
+                                      : `${body.consultant.position}`
                                   }
                                   <br />
                                   ${
-                                    req.body.consultant.consultantPhoneNumber
-                                      ? `${req.body.consultant.consultantMobileNumber} | ${req.body.consultant.consultantPhoneNumber}`
-                                      : `${req.body.consultant.consultantMobileNumber}`
+                                    body.consultant.consultantPhoneNumber
+                                      ? `${body.consultant.consultantMobileNumber} | ${body.consultant.consultantPhoneNumber}`
+                                      : `${body.consultant.consultantMobileNumber}`
                                   }
                                   <br />
                                   ${
-                                    req.body.consultant.offices &&
-                                    req.body.consultant.offices.length > 0
-                                      ? req.body.consultant.offices.join(" | ")
+                                    body.consultant.offices &&
+                                    body.consultant.offices.length > 0
+                                      ? body.consultant.offices.join(" | ")
                                       : ""
                                   }
                                   <br />
                                   <a href="mailto:${
-                                    req.body.consultant.consultantEmail
+                                    body.consultant.consultantEmail
                                   }" target="_blank">
-                                    ${req.body.consultant.consultantEmail}
+                                    ${body.consultant.consultantEmail}
                                   </a>
                                   <span>&nbsp;</span>
                                   <br />
@@ -859,14 +867,14 @@ const sendAdsToContact = async (req, res) => {
                             padding-right: 24px;
                           "
                         >
-                          <br />Don't want to receive this type of email?<span>&nbsp;</span
+                          <br />${T.unsubscribeQuestion}<span>&nbsp;</span
                           >
                           <a 
-                            href="${process.env.BACKEND_URL}/mails/unsubscribe/${req.body.contact._id}"
+                            href="${process.env.BACKEND_URL}/mails/unsubscribe/${body.contact._id}"
                             style="color: #999"
                             target="_blank"
                           >
-                          Unsubscribe
+                          ${T.unsubscribe}
                           </a>
                           ><span>&nbsp;</span>&nbsp;<br />&nbsp;
                         </td>
@@ -908,7 +916,17 @@ const sendAdsToContact = async (req, res) => {
         </div>
       </body>
     </html>`,
-  };
+  }));
+
+  // Vista previa: devuelve el email tal y como saldría, sin enviarlo
+  if (req.body.preview) {
+    const { missingAds } = await buildLocalizedBody(req.body, lang);
+    return res.status(200).json({
+      previews: {
+        [lang]: { subject: mailOptions.subject, html: mailOptions.html, recipients: 1, missingAds },
+      },
+    });
+  }
 
   transporter.sendMail(mailOptions, function (error, info) {
     if (error) {
@@ -960,14 +978,17 @@ const sendAdToContacts = async (req, res) => {
     });
   };
 
-  const zonesHTML =
-    updatedConsultant?.consultantEmailSignZones &&
-    generateZonesHTML(updatedConsultant?.consultantEmailSignZones);
+  // Plantilla de un idioma (se monta una vez por idioma presente)
+  const buildBaseMailOptions = (lang, body) =>
+    renderInLang(lang, () => {
+      const T = getMatchingEmailTexts(lang);
+      const zonesHTML =
+        updatedConsultant?.consultantEmailSignZones &&
+        generateZonesHTML(updatedConsultant?.consultantEmailSignZones, lang);
+      const adUrl = adWebUrl(body.ad, lang);
 
-  const adUrl = `${process.env.FRONTEND_URL}${getPropertyUrl(req.body.ad)}`;
-
-  const baseMailOptions = {
-    subject: `${req.body.subject}`,
+      return {
+    subject: `${body.subject}`,
     html: `<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
     <html
       xmlns="http://www.w3.org/1999/xhtml"
@@ -1229,7 +1250,7 @@ const sendAdToContacts = async (req, res) => {
                         >
                           <img
                             src="${process.env.BACKEND_URL}/Logo.png"
-                            alt="${req.body.consultant.position}"
+                            alt="${body.consultant.position}"
                             border="0"
                             width="70"
                             height="35"
@@ -1255,23 +1276,23 @@ const sendAdToContacts = async (req, res) => {
                           "
                         >
                           <div style="max-width:600px; margin:auto">
-                            ${req.body.messageP1}
+                            ${body.messageP1}
                           </div>
                           <div style="max-width:600px; margin:auto"><br /></div>
                           <div style="max-width:600px; margin:auto">
-                            ${req.body.messageP2}
+                            ${body.messageP2}
                           </div>
                           <div style="max-width:600px; margin:auto"><br /></div>
                           <div style="max-width:600px; margin:auto">
-                            ${req.body.messageP3}
+                            ${body.messageP3}
                           </div>
                           <div style="max-width:600px; margin:auto"><br /></div>
                           <span>&nbsp;</span>
                           <span>&nbsp;</span>
                           ${
-                            req.body.ad.adDirectionSelected !== undefined
+                            body.ad.adDirectionSelected !== undefined
                               ? `<div style="max-width:600px; margin:auto">
-                                <strong> ${req.body.ad.adDirectionSelected}:</strong>
+                                <strong> ${body.ad.adDirectionSelected}:</strong>
                               </div>`
                               : ``
                           }
@@ -1292,7 +1313,7 @@ const sendAdToContacts = async (req, res) => {
                                       >
                                         <tbody>
                                         ${
-                                          req.body.ad.adComment
+                                          body.ad.adComment
                                             ? `<tr>
                                               <td valign="top" style="border-collapse:collapse; vertical-align:top">
                                                 <span>&nbsp;</span>
@@ -1306,7 +1327,7 @@ const sendAdToContacts = async (req, res) => {
                                                   color: #2b363d;
                                                   "
                                                 >
-                                                  ${req.body.ad.adComment}
+                                                  ${body.ad.adComment}
                                                   <span>&nbsp;</span>
                                                   <span>&nbsp;</span>
                                                 <br /><br />
@@ -1324,12 +1345,12 @@ const sendAdToContacts = async (req, res) => {
                                                   target="_blank"
                                                   >
                                                     ${
-                                                      req.body.ad
+                                                      body.ad
                                                         .titleEdited !==
                                                       undefined
-                                                        ? req.body.ad
+                                                        ? body.ad
                                                             .titleEdited
-                                                        : req.body.ad.title
+                                                        : body.ad.title
                                                     }
                                                   </a
                                                 ><span>&nbsp;</span><br />
@@ -1344,14 +1365,14 @@ const sendAdToContacts = async (req, res) => {
                                               >
                                                 <img
                                                   src="${
-                                                    !!req.body.ad.images.main
-                                                      ? req.body.ad.images.main
+                                                    !!body.ad.images.main
+                                                      ? body.ad.images.main
                                                           .split(" ")
                                                           .join("%20")
                                                       : "https://images.assetsdelivery.com/compings_v2/pavelstasevich/pavelstasevich1811/pavelstasevich181101031.jpg"
                                                   }"
                                                   width="600px"
-                                                  alt="Imagen de anuncio"
+                                                  alt="${T.alt.adImage}"
                                                   style="display:block; font-size: 0px; margin:auto"
                                                                                                   />
                                               </a>
@@ -1363,16 +1384,16 @@ const sendAdToContacts = async (req, res) => {
                                                 style="padding: 10px 15px 10px 15px; color: #2b363d; font-size: 22px; text-align:center;"
                                               >
                                                 ${
-                                                  req.body.ad.adType.includes(
+                                                  body.ad.adType.includes(
                                                     "Venta",
                                                   )
                                                     ? maskTemplate(
-                                                        req.body.ad.sale
+                                                        body.ad.sale
                                                           .saleValue,
                                                         "sale",
                                                       )
                                                     : maskTemplate(
-                                                        req.body.ad.rent
+                                                        body.ad.rent
                                                           .rentValue,
                                                         "rent",
                                                       )
@@ -1389,8 +1410,8 @@ const sendAdToContacts = async (req, res) => {
                                                 color: #2b363d;
                                               "
                                             >
-                                              ref ${
-                                                req.body.ad.adReference
+                                              ${T.ref} ${
+                                                body.ad.adReference
                                               }<span>&nbsp;</span>
                                             </td>
                                           </tr>
@@ -1428,7 +1449,7 @@ const sendAdToContacts = async (req, res) => {
                                                     
                                                   "
                                                 >${
-                                                  req.body.ad.description
+                                                  body.ad.description
                                                     .emailPDF
                                                 }</p><span>&nbsp;</span
                                                 >
@@ -1437,7 +1458,7 @@ const sendAdToContacts = async (req, res) => {
                                                   target="_blank"
                                                   data-saferedirecturl="https://www.google.com/url?q="
                                                   style="text-align:center; text-decoration: none; color: inherit; cursor: pointer; font-weight: bold; padding: 8px; border: 1px solid #2b363d"
-                                                  >Ver en web</a
+                                                  >${T.viewOnWeb}</a
                                                 >
                                                 <span>&nbsp;</span>
                                                 <br /><br />
@@ -1448,78 +1469,78 @@ const sendAdToContacts = async (req, res) => {
                                                 <span>&nbsp;</span>
                                                   <tr style="text-align:center">
                                                   ${
-                                                    req.body.ad.plotSurface !==
+                                                    body.ad.plotSurface !==
                                                       0 &&
-                                                    req.body.ad.plotSurface !==
+                                                    body.ad.plotSurface !==
                                                       999999999
                                                       ? `<th>
                                                       <img
                                                         width="25px"
                                                         height="25px"
                                                         src="https://img.icons8.com/ios/25/000000/surface.png"
-                                                        alt="Superficie parcela"
+                                                        alt="${T.alt.plot}"
                                                         style="display:block; font-size: 0px; margin: 0px auto"
                                                                                                               />
                                                     </th>`
                                                       : ``
                                                   }
                                                   ${
-                                                    req.body.ad.buildSurface !==
+                                                    body.ad.buildSurface !==
                                                       0 &&
-                                                    req.body.ad.buildSurface !==
+                                                    body.ad.buildSurface !==
                                                       999999999
                                                       ? `<th>
                                                       <img
                                                         width="25px"
                                                         height="25px"
                                                         src="https://img.icons8.com/dotty/25/000000/structural.png"
-                                                        alt="Superficie construida"
+                                                        alt="${T.alt.built}"
                                                         style="display:block; font-size: 0px; margin: 0px auto"
                                                                                                               />
                                                     </th>`
                                                       : ``
                                                   }
                                                   ${
-                                                    req.body.ad.quality
+                                                    body.ad.quality
                                                       .outdoorPool !== 0
                                                       ? `<th>
                                                       <img
                                                         width="25px"
                                                         height="25px"
                                                         src="https://img.icons8.com/glyph-neue/25/000000/swimming-pool.png"
-                                                        alt="Piscinas exteriores"
+                                                        alt="${T.alt.pool}"
                                                         style="display:block; font-size: 0px; margin: 0px auto"
                                                                                                               />
                                                     </th>`
                                                       : ``
                                                   }
                                                   ${
-                                                    req.body.ad.quality
+                                                    body.ad.quality
                                                       .bathrooms !== 0 &&
-                                                    req.body.ad.quality
+                                                    body.ad.quality
                                                       .bathrooms !== 999
                                                       ? `<th>
                                                       <img
                                                         width="25px"
                                                         height="25px"
                                                         src="https://img.icons8.com/external-kiranshastry-lineal-kiranshastry/25/000000/external-bathtub-hygiene-kiranshastry-lineal-kiranshastry-2.png"
-                                                        alt="Baños"
+                                                        alt="${T.alt.baths}"
                                                         style="display:block; font-size: 0px; margin: 0px auto"
                                                                                                               />
                                                     </th>`
                                                       : ``
                                                   }
                                                   ${
-                                                    req.body.ad.quality
+                                                    body.ad.quality
                                                       .bedrooms !== 0 &&
-                                                    req.body.ad.quality
+                                                    body.ad.quality
                                                       .bedrooms !== 999
                                                       ? `<th>
                                                       <img
                                                         width="25px"
                                                         height="25px"
                                                         src="https://img.icons8.com/ios/25/000000/empty-bed.png"
-                                                        alt="Habitaciones"
+                                                        alt="${T.alt.beds}"
                                                         style="display:block; font-size: 0px; margin: 0px auto"
                                                                                                               />
                                                     </th>`
@@ -1528,14 +1549,14 @@ const sendAdToContacts = async (req, res) => {
                                                   </tr>
                                                   <tr style="text-align:center; color: #2b363d">
                                                     ${
-                                                      req.body.ad
+                                                      body.ad
                                                         .plotSurface !== 0 &&
-                                                      req.body.ad
+                                                      body.ad
                                                         .plotSurface !==
                                                         999999999
                                                         ? `<td style="border-collapse:collapse; vertical-align:top">
                                                           ${maskTemplate(
-                                                            req.body.ad
+                                                            body.ad
                                                               .plotSurface,
                                                             "plotSurface",
                                                           )}
@@ -1543,14 +1564,14 @@ const sendAdToContacts = async (req, res) => {
                                                         : ``
                                                     }
                                                     ${
-                                                      req.body.ad
+                                                      body.ad
                                                         .buildSurface !== 0 &&
-                                                      req.body.ad
+                                                      body.ad
                                                         .buildSurface !==
                                                         999999999
                                                         ? `<td style="border-collapse:collapse; vertical-align:top">
                                                           ${maskTemplate(
-                                                            req.body.ad
+                                                            body.ad
                                                               .buildSurface,
                                                             "buildSurface",
                                                           )}
@@ -1558,30 +1579,30 @@ const sendAdToContacts = async (req, res) => {
                                                         : ``
                                                     }
                                                     ${
-                                                      req.body.ad.quality
+                                                      body.ad.quality
                                                         .outdoorPool !== 0
                                                         ? `<td style="border-collapse:collapse; vertical-align:top">
-                                                          <p>${req.body.ad.quality.outdoorPool}</p>
+                                                          <p>${body.ad.quality.outdoorPool}</p>
                                                         </td>`
                                                         : ``
                                                     }
                                                     ${
-                                                      req.body.ad.quality
+                                                      body.ad.quality
                                                         .bathrooms !== 0 &&
-                                                      req.body.ad.quality
+                                                      body.ad.quality
                                                         .bathrooms !== 999
                                                         ? `<td style="border-collapse:collapse; vertical-align:top">
-                                                          <p>${req.body.ad.quality.bathrooms}</p>
+                                                          <p>${body.ad.quality.bathrooms}</p>
                                                        </td>`
                                                         : ``
                                                     }
                                                     ${
-                                                      req.body.ad.quality
+                                                      body.ad.quality
                                                         .bedrooms !== 0 &&
-                                                      req.body.ad.quality
+                                                      body.ad.quality
                                                         .bedrooms !== 999
                                                         ? `<td style="border-collapse:collapse; vertical-align:top">
-                                                          <p>${req.body.ad.quality.bedrooms}</p>
+                                                          <p>${body.ad.quality.bedrooms}</p>
                                                         </td>`
                                                         : ``
                                                     }
@@ -1626,11 +1647,11 @@ const sendAdToContacts = async (req, res) => {
                           </div>
 
                           <div style="max-width:600px; margin:auto">
-                            ${req.body.messageGoodbyeP1}
+                            ${body.messageGoodbyeP1}
                           </div>
                           <div style="max-width:600px; margin:auto"><br /></div>
                           <div style="max-width:600px; margin:auto">
-                            ${req.body.messageGoodbyeP2}
+                            ${body.messageGoodbyeP2}
                           </div>
                           <table cellpadding="0" cellspacing="0" border="0" style="border-spacing: 0px; width: 100%;">
                             <tbody style="width: 100%;">
@@ -1668,8 +1689,8 @@ const sendAdToContacts = async (req, res) => {
                                 >
                                   <img
                                     src="${
-                                      req.body.consultant.avatar
-                                        ? req.body.consultant.avatar
+                                      body.consultant.avatar
+                                        ? body.consultant.avatar
                                         : `${process.env.BACKEND_URL}/Logo.png`
                                     }"
                                     alt="Agent portrait"
@@ -1689,31 +1710,31 @@ const sendAdToContacts = async (req, res) => {
                                     "
                                                                       />
                                   <br />
-                                  <b>${req.body.consultant.fullName}</b>
+                                  <b>${body.consultant.fullName}</b>
                                   <br />
                                   ${
-                                    req.body.consultant.profession
-                                      ? `${req.body.consultant.position} | ${req.body.consultant.profession}`
-                                      : `${req.body.consultant.position}`
+                                    body.consultant.profession
+                                      ? `${body.consultant.position} | ${body.consultant.profession}`
+                                      : `${body.consultant.position}`
                                   }
                                   <br />
                                   ${
-                                    req.body.consultant.consultantPhoneNumber
-                                      ? `${req.body.consultant.consultantMobileNumber} | ${req.body.consultant.consultantPhoneNumber}`
-                                      : `${req.body.consultant.consultantMobileNumber}`
+                                    body.consultant.consultantPhoneNumber
+                                      ? `${body.consultant.consultantMobileNumber} | ${body.consultant.consultantPhoneNumber}`
+                                      : `${body.consultant.consultantMobileNumber}`
                                   }
                                   <br />
                                   ${
-                                    req.body.consultant.offices &&
-                                    req.body.consultant.offices.length > 0
-                                      ? req.body.consultant.offices.join(" | ")
+                                    body.consultant.offices &&
+                                    body.consultant.offices.length > 0
+                                      ? body.consultant.offices.join(" | ")
                                       : ""
                                   }
                                   <br />
                                   <a href="mailto:${
-                                    req.body.consultant.consultantEmail
+                                    body.consultant.consultantEmail
                                   }" target="_blank">
-                                    ${req.body.consultant.consultantEmail}
+                                    ${body.consultant.consultantEmail}
                                   </a>
                                   <span>&nbsp;</span>
                                   <br />
@@ -1743,9 +1764,9 @@ const sendAdToContacts = async (req, res) => {
                             padding-right: 24px;
                           "
                         >
-                          <br />Don't want to receive this type of email?<span>&nbsp;</span
+                          <br />${T.unsubscribeQuestion}<span>&nbsp;</span
                           > <a href="{{unsubscribeLink}}" style="color: #999" target="_blank">
-  Unsubscribe
+  ${T.unsubscribe}
 </a>
                           ><span>&nbsp;</span>&nbsp;<br />&nbsp;
                         </td>
@@ -1788,6 +1809,40 @@ const sendAdToContacts = async (req, res) => {
       </body>
     </html>`,
   };
+    });
+
+  const mailsByLang = new Map();
+  const getBaseMailOptions = async (lang) => {
+    if (!mailsByLang.has(lang)) {
+      const { body } = await buildLocalizedBody(req.body, lang);
+      mailsByLang.set(lang, buildBaseMailOptions(lang, body));
+    }
+    return mailsByLang.get(lang);
+  };
+
+  // Vista previa: devuelve el email de cada idioma presente, sin enviar nada
+  if (req.body.preview) {
+    const recipients = req.body.requestsToSend || [];
+    const ids = recipients.map((r) => r.requestContact?._id || r.requestContact);
+    const languages = await getContactLanguages(ids);
+    const counts = {};
+    recipients.forEach((r, i) => {
+      const lang = languages.get(String(ids[i])) || getContactLanguage(r.requestContact);
+      counts[lang] = (counts[lang] || 0) + 1;
+    });
+    const previews = {};
+    for (const lang of Object.keys(counts)) {
+      const { body, missingAds } = await buildLocalizedBody(req.body, lang);
+      const base = buildBaseMailOptions(lang, body);
+      previews[lang] = {
+        subject: base.subject,
+        html: base.html.replace(/{{unsubscribeLink}}/g, "#"),
+        recipients: counts[lang],
+        missingAds,
+      };
+    }
+    return res.status(200).json({ previews });
+  }
 
   const bccWithTag = getTaggedEmail(
     req.body.consultant.consultantEmail,
@@ -1795,6 +1850,11 @@ const sendAdToContacts = async (req, res) => {
   );
 
   const sendEmails = async () => {
+    const languages = await getContactLanguages(
+      req.body.requestsToSend.map(
+        (r) => r.requestContact?._id || r.requestContact,
+      ),
+    );
     for (let index = 0; index < req.body.requestsToSend.length; index++) {
       const recipient = req.body.requestsToSend[index];
 
@@ -1814,6 +1874,10 @@ const sendAdToContacts = async (req, res) => {
 
       const unsubscribeLink = `${process.env.BACKEND_URL}/mails/unsubscribe/${recipient.requestContact._id}`;
 
+      const lang =
+        languages.get(String(contactId)) ||
+        getContactLanguage(recipient.requestContact);
+      const baseMailOptions = await getBaseMailOptions(lang);
       const personalizedHtml = baseMailOptions.html.replace(
         /{{unsubscribeLink}}/g,
         unsubscribeLink,
@@ -1837,11 +1901,12 @@ const sendAdToContacts = async (req, res) => {
   return res.status(200).json("Envío de correos iniciado en segundo plano");
 };
 
-const generateZonesHTML = (zones) => {
+const generateZonesHTML = (zones, lang = "es") => {
   const createZoneHTML = (zone) => {
     if (!zone || !zone.name) return "";
 
-    let url = process.env.FRONTEND_URL;
+    // Web en el idioma del email (el español va sin prefijo)
+    let url = webUrl("", lang);
 
     // Función auxiliar para normalizar slugs (solo como salvavidas)
     const formatSlug = (text) =>
@@ -2380,12 +2445,13 @@ const unsubscribeEmails = async (req, res) => {
       return res.status(404).send("Contacto no encontrado.");
     }
 
+    const page = getUnsubscribePageTexts(getContactLanguage(contact));
     res.send(`
-      <html>
-        <head><title>Unsubscribe</title></head>
+      <html lang="${getContactLanguage(contact)}">
+        <head><meta charset="utf-8" /><title>${page.title}</title></head>
         <body style="font-family: Helvetica, sans-serif; text-align:center; margin-top: 80px">
-          <h2>Has sido dado de baja correctamente</h2>
-          <p>No recibirás más comunicaciones de este tipo.</p>
+          <h2>${page.heading}</h2>
+          <p>${page.text}</p>
         </body>
       </html>
     `);
