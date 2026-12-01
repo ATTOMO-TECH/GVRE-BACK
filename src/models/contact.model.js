@@ -1,4 +1,5 @@
 const mongoose = require("mongoose");
+const { CONTACT_LANGUAGES } = require("../utils/contactLanguage");
 
 const Schema = mongoose.Schema;
 
@@ -22,6 +23,8 @@ const contactSchema = new Schema(
     },
     contactComments: { type: String },
     notReceiveCommunications: { type: Boolean },
+    // Idioma en el que recibe los emails de matching y campañas
+    language: { type: String, enum: CONTACT_LANGUAGES, default: "es" },
     consultant: { type: mongoose.Types.ObjectId, ref: "consultants" },
     receivedEmails: [
       {

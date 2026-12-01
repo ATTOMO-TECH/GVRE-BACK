@@ -2,6 +2,17 @@ const Contact = require("./../models/contact.model");
 const Consultant = require("../models/consultant.model");
 const Ad = require("../models/ad.model");
 const Request = require("../models/request.model");
+const {
+  isContactLanguage,
+  getContactLanguage,
+  buildLanguageFilter,
+} = require("../utils/contactLanguage");
+
+// Filtro por idioma del contacto (?languages=es,en), compatible con el resto
+const applyLanguageFilter = (query, languages) => {
+  const condition = buildLanguageFilter(languages);
+  if (condition) query.$and = [...(query.$and || []), condition];
+};
 
 const contactGetAll = async (req, res, next) => {
   try {
@@ -91,6 +102,7 @@ const contactGetAllByEmailNotificationsTrue = async (req, res, next) => {
       limit = 10,
       adZones,
       reqZones,
+      languages,
     } = req.query;
 
     const pageNum = parseInt(page);
@@ -155,6 +167,8 @@ const contactGetAllByEmailNotificationsTrue = async (req, res, next) => {
         query.consultant = { $in: consultantsArray };
       }
     }
+
+    applyLanguageFilter(query, languages);
 
     // 3. Búsqueda Global
     if (globalSearch) {
@@ -265,6 +279,7 @@ const contactGetIdsByFilters = async (req, res, next) => {
       tagsOperator = "or",
       adZones, // Cambiado
       reqZones, // Nuevo
+      languages,
     } = req.query;
 
     let query = { notReceiveCommunications: false };
@@ -347,6 +362,8 @@ const contactGetIdsByFilters = async (req, res, next) => {
       ];
     }
 
+    applyLanguageFilter(query, languages);
+
     const contacts = await Contact.find(query).select("_id");
     return res.status(200).json(contacts);
   } catch (err) {
@@ -380,6 +397,7 @@ const contactCreate = async (req, res, next) => {
       contactComments: req.body.contactComments,
       notReceiveCommunications: req.body.notReceiveCommunications,
       consultant: req.body.consultant,
+      language: getContactLanguage(req.body.language),
     });
 
     const contactCreated = await newContact.save();
@@ -413,6 +431,10 @@ const contactUpdate = async (req, res, next) => {
       country: req.body.country,
     };
     fieldsToUpdate.tags = req.body.tags;
+    // Si no llega (CRM antiguo) se conserva el que tenía
+    if (isContactLanguage(req.body.language)) {
+      fieldsToUpdate.language = req.body.language;
+    }
 
     const contactUpdated = await Contact.findByIdAndUpdate(
       req.body.id,

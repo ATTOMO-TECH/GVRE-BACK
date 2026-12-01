@@ -2,13 +2,18 @@ const { deleteImage } = require("../middlewares/file.middleware");
 const MarketingCampaign = require("../models/marketingCampaing.model");
 const Contact = require("../models/contact.model");
 const CampaignSend = require("../models/campaignSend.model");
+const {
+  scheduleCampaignTranslation,
+} = require("../utils/campaignTranslation");
 
 const marketingCampaignsGetAll = async (req, res, next) => {
   try {
     // contactList no se devuelve: el CRM no lo usa en los listados y puede
     // contener miles de contactos por campaña
     const marketingCampaings = await MarketingCampaign.find()
-      .select("-contactList")
+      // Los diseños de las versiones en otros idiomas no hacen falta en el
+      // listado (se piden al abrir el editor de idiomas)
+      .select("-contactList -translations.en.design -translations.fr.design -translations.de.design")
       .sort({ createdAt: -1 })
       .populate({ path: "consultant", select: "fullName" });
     return res.status(200).json(marketingCampaings);
@@ -98,6 +103,8 @@ const marketingCampaignCreate = async (req, res, next) => {
       });
 
       const marketingCampaignCreated = await newMarketingCampaign.save();
+      // Versiones en inglés, francés y alemán, en segundo plano
+      scheduleCampaignTranslation(marketingCampaignCreated._id);
       return res.status(200).json(marketingCampaignCreated);
     } else {
       return res
@@ -124,6 +131,8 @@ const marketingCampaignUpdate = async (req, res, next) => {
     );
 
     if (campaignUpdated) {
+      // Actualiza las versiones automáticas en otros idiomas (no las manuales)
+      scheduleCampaignTranslation(campaignUpdated._id);
       return res.status(200).json(campaignUpdated);
     } else {
       return res

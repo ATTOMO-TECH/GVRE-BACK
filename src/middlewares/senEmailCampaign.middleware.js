@@ -5,6 +5,11 @@ const { SESClient, SendRawEmailCommand } = require("@aws-sdk/client-ses");
 const Contact = require("../models/contact.model");
 const MarketingCampaign = require("../models/marketingCampaing.model");
 const CampaignSend = require("../models/campaignSend.model");
+const { getContactLanguage } = require("../utils/contactLanguage");
+const {
+  CAMPAIGN_FOOTER,
+  getCampaignVersion,
+} = require("../utils/campaignTranslation");
 
 // --- 2. CONFIGURACIÓN DEL CLIENTE SES v3 ---
 const sesClient = new SESClient({
@@ -85,19 +90,32 @@ const buildRecipients = (requestedIds, dbContacts, alreadySentIds) => {
       skipped.duplicated++;
     } else {
       seenEmails.add(emailKey);
-      recipients.push({ _id: contact._id, email });
+      recipients.push({ _id: contact._id, email, language: getContactLanguage(contact) });
     }
   });
 
   return { recipients, skipped };
 };
 
-const buildMailOptions = (recipient, { from, subject, htmlBody }) => {
+const buildMailOptions = (recipient, { from, subject, htmlBody, lang }) => {
   const unsubscribeLink = `${process.env.BACKEND_URL}/mails/unsubscribe/${recipient._id}`;
 
   let personalizedHtml = htmlBody;
 
-  const unsubscribeFooter = `
+  // Pie en el idioma de la versión enviada (en español, el de siempre)
+  const footerTexts = CAMPAIGN_FOOTER[lang];
+  const unsubscribeFooter = footerTexts
+    ? `
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color: #ffffff;">
+          <tr>
+            <td align="center" style="padding: 30px 20px; font-family: Arial, sans-serif; font-size: 11px; color: #999999; line-height: 1.5;">
+              ${footerTexts.reason}<br>
+              ${footerTexts.unsubscribe(unsubscribeLink)}
+            </td>
+          </tr>
+        </table>
+      `
+    : `
         <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color: #ffffff;">
           <tr>
             <td align="center" style="padding: 30px 20px; font-family: Arial, sans-serif; font-size: 11px; color: #999999; line-height: 1.5;">
@@ -204,7 +222,9 @@ const runCampaignSend = async (campaignSend, recipients, mail) => {
     const recipient = recipients[index];
 
     try {
-      await sendMailWithDelay(transporter, buildMailOptions(recipient, mail));
+      // `mail` puede ser una función: la versión según el idioma del contacto
+      const mailForRecipient = typeof mail === "function" ? mail(recipient) : mail;
+      await sendMailWithDelay(transporter, buildMailOptions(recipient, mailForRecipient));
       sentIds.push(recipient._id);
     } catch (error) {
       console.error(`Error sending email to ${recipient.email}:`, error.message);
@@ -270,7 +290,7 @@ const sendEmailCampaignToContacts = async (req, res, next) => {
 
   try {
     const marketingCampaign =
-      await MarketingCampaign.findById(campaignId).select("htmlBody");
+      await MarketingCampaign.findById(campaignId).select("htmlBody title translations");
 
     if (marketingCampaign === null) {
       return res.status(404).json({ message: "Campaña no encontrada." });
@@ -325,7 +345,7 @@ const sendEmailCampaignToContacts = async (req, res, next) => {
     ];
 
     const dbContacts = await Contact.find({ _id: { $in: requestedIds } })
-      .select("email notReceiveCommunications")
+      .select("email notReceiveCommunications language")
       .lean();
 
     const { recipients, skipped } = buildRecipients(
@@ -355,11 +375,26 @@ const sendEmailCampaignToContacts = async (req, res, next) => {
 
     res.status(202).json({ send: campaignSend.toSummary() });
 
-    runCampaignSend(campaignSend, recipients, {
+    // Cada contacto recibe la versión de su idioma si existe; si no, la española.
+    // El asunto de cada idioma puede llegar del CRM (subjectsByLang).
+    const baseMail = {
       from: `<${consultant.consultantEmail}>`,
       subject,
       htmlBody: html,
-    }).catch((error) =>
+    };
+    const subjectsByLang = req.body.subjectsByLang || {};
+    const mailFor = (recipient) => {
+      const version = getCampaignVersion(marketingCampaign, recipient.language);
+      if (!version) return baseMail;
+      return {
+        ...baseMail,
+        subject: subjectsByLang[recipient.language] || version.subject || subject,
+        htmlBody: version.htmlBody,
+        lang: recipient.language,
+      };
+    };
+
+    runCampaignSend(campaignSend, recipients, mailFor).catch((error) =>
       console.error("Error en el envío de la campaña:", error),
     );
   } catch (error) {
