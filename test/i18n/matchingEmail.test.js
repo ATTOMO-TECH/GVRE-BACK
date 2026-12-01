@@ -33,7 +33,11 @@ test("en otros idiomas, formato y textos de cada idioma", () => {
 
 test("la web en el idioma del contacto: el español sin prefijo", () => {
   assert.equal(webUrl("/residencial/madrid", "es"), "https://web.test/residencial/madrid");
-  assert.equal(webUrl("/residencial/madrid", "de"), "https://web.test/de/residencial/madrid");
+  assert.equal(webUrl("/residencial/madrid", "de"), "https://web.test/de/wohnen/madrid");
+  assert.equal(
+    webUrl("/patrimonio/madrid/inmuebles/centro/venta/edificio-en-sol", "en"),
+    "https://web.test/en/commercial/madrid/properties/centro/sale/edificio-en-sol",
+  );
 });
 
 test("los cuatro idiomas tienen los mismos textos", () => {
