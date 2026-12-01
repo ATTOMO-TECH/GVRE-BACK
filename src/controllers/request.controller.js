@@ -131,7 +131,7 @@ const requestGetOne = async (req, res, next) => {
       .populate({
         path: "requestContact",
         select:
-          "_id fullName company email contactComments notReceiveCommunications",
+          "_id fullName company email contactComments notReceiveCommunications language",
       })
       .populate({ path: "requestConsultant", select: "_id fullName" });
     return res.status(200).json(request);

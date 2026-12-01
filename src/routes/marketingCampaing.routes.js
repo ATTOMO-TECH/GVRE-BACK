@@ -16,10 +16,22 @@ const {
 const {
   getConsultantTokenById,
 } = require("../controllers/consultant.controller");
+const {
+  campaignTranslationsGet,
+  campaignTranslationsTranslate,
+  campaignTranslationSave,
+  campaignRecipientLanguages,
+} = require("../controllers/campaignTranslation.controller");
 
 const router = express.Router();
 
 router.get("/", marketingCampaignsGetAll);
+
+// Campañas en varios idiomas
+router.get("/translations/:idCampaign", campaignTranslationsGet);
+router.post("/translations/:idCampaign/translate", campaignTranslationsTranslate);
+router.put("/translations/:idCampaign/:lang", campaignTranslationSave);
+router.post("/recipientLanguages", campaignRecipientLanguages);
 router.get("/:id", () => {});
 
 router.post("/create", marketingCampaignCreate);
