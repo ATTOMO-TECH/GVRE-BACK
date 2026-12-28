@@ -22,6 +22,34 @@ const removeAdFiles = async (urls, adId) => {
   }
 };
 
+// Etiquetas de caché de la web en las que aparecen las fotos de un anuncio.
+// La ficha se avisa siempre. Si el anuncio está publicado, también la home
+// (fotos y vídeo) y las tarjetas de listados y similares (solo fotos).
+const adImagesWebTags = (ad, field) => {
+  const tags = [];
+  if (ad.slug) tags.push(`ad-${ad.slug}`);
+
+  const isVisible =
+    ad.showOnWeb && ["Activo", "En preparación"].includes(ad.adStatus);
+  if (isVisible && field !== "blueprint") tags.push("home-data");
+  if (isVisible && ["main", "others"].includes(field)) {
+    tags.push("ads-list", "similar-ads");
+    if (ad.featuredOnMain) tags.push("featured-ads");
+  }
+  return tags;
+};
+
+// Avisa a la web de que han cambiado las fotos de un anuncio. Va en segundo
+// plano y nunca hace fallar la petición del CRM.
+const notifyAdImagesChanged = (ad, field) => {
+  if (!ad) return;
+  const tags = adImagesWebTags(ad, field);
+  if (!tags.length) return;
+  revalidateWeb(tags).catch((err) =>
+    console.error("❌ Falló revalidación en background (fotos):", err),
+  );
+};
+
 const toUrlList = (value) =>
   (Array.isArray(value) ? value : [value]).filter(
     (url) => typeof url === "string" && url,
@@ -1054,6 +1082,9 @@ const adCreate = async (req, res, next) => {
         "similar-ads",
       ]);
 
+      // Por si alguien abrió la dirección antes de que existiera el anuncio
+      if (adCreated.slug) tagsToRevalidate.add(`ad-${adCreated.slug}`);
+
       if (adCreated.featuredOnMain) {
         tagsToRevalidate.add("featured-ads");
       }
@@ -1085,6 +1116,7 @@ const adMainImageUpload = async (req, res, next) => {
     const updatedAd = await Ad.findByIdAndUpdate(id, fieldsToUpdate, {
       new: true,
     });
+    notifyAdImagesChanged(updatedAd, "main");
     return res.status(200).json(updatedAd);
   } catch (err) {
     return next(err);
@@ -1103,6 +1135,7 @@ const adMediaImageUpload = async (req, res, next) => {
     const updatedAd = await Ad.findByIdAndUpdate(id, fieldsToUpdate, {
       new: true,
     });
+    notifyAdImagesChanged(updatedAd, "media");
     return res.status(200).json(updatedAd);
   } catch (err) {
     return next(err);
@@ -1131,6 +1164,7 @@ const adBlueprintImageUpload = async (req, res, next) => {
 
     if (!updatedAd)
       return res.status(404).json({ message: "Anuncio no encontrado." });
+    notifyAdImagesChanged(updatedAd, "blueprint");
     return res.status(200).json(updatedAd);
   } catch (err) {
     return next(err);
@@ -1159,6 +1193,7 @@ const adOthersImagesUpload = async (req, res, next) => {
 
     if (!updatedAd)
       return res.status(404).json({ message: "Anuncio no encontrado." });
+    notifyAdImagesChanged(updatedAd, "others");
     return res.status(200).json(updatedAd);
   } catch (err) {
     return next(err);
@@ -1183,6 +1218,7 @@ const deleteSingleAdImage = (field) => async (req, res, next) => {
       { new: true },
     );
     await removeAdFiles(toUrlList(storedUrl), id);
+    notifyAdImagesChanged(updatedAd, field);
     return res.status(200).json(updatedAd);
   } catch (err) {
     return next(err);
@@ -1212,6 +1248,7 @@ const deleteGalleryAdImages = (field) => async (req, res, next) => {
       { new: true },
     );
     await removeAdFiles(imagesToDelete, id);
+    notifyAdImagesChanged(updatedAd, field);
     return res.status(200).json(updatedAd);
   } catch (err) {
     return next(err);
@@ -1557,6 +1594,7 @@ const adUpdate = async (req, res, next) => {
     }
 
     // 4. Actualización masiva
+    let sameRefSlugs = [];
     if (req.body.updateSameRef && req.body.adReference) {
       const surfacesBoxPropagation = buildSurfacesBoxPropagation(
         currentAd.translations,
@@ -1578,6 +1616,17 @@ const adUpdate = async (req, res, next) => {
           }),
         },
       );
+
+      // Sus fichas también cambian en la web. Si esta consulta falla, el
+      // guardado sigue adelante.
+      try {
+        sameRefSlugs = await Ad.distinct("slug", {
+          adReference: req.body.adReference,
+          _id: { $ne: id },
+        });
+      } catch (err) {
+        console.error("Aviso: no se pudieron leer los anuncios con la misma referencia", err);
+      }
     }
 
     // 5. Update Ops e Historial Sintético
@@ -1720,6 +1769,9 @@ const adUpdate = async (req, res, next) => {
         tagsToRevalidate.add(`ad-${currentAd.slug}`);
       }
     }
+    sameRefSlugs
+      .filter(Boolean)
+      .forEach((slug) => tagsToRevalidate.add(`ad-${slug}`));
 
     const tagsArray = Array.from(tagsToRevalidate);
     if (tagsArray.length > 0) {
@@ -1758,6 +1810,22 @@ const adUpdateManyConsultantByConsultantId = async (req, res, next) => {
       { consultant: req.body[0].consultant },
     );
     if (updatedAds !== null) {
+      // La ficha muestra los datos del consultor, y los anuncios de algún
+      // consultor no salen en la web
+      revalidateWeb([
+        "ad-details",
+        "home-data",
+        "ads-list",
+        "inventory-zones",
+        "filter-stats",
+        "similar-ads",
+        "featured-ads",
+      ]).catch((err) =>
+        console.error(
+          "❌ Falló revalidación en background (cambio de consultor):",
+          err,
+        ),
+      );
       return res.status(200).json(req.body);
     } else {
       return res.status(409).json({
@@ -1807,18 +1875,24 @@ const adDelete = async (req, res, next) => {
     const wasVisible =
       adToDelete.showOnWeb && validStatuses.includes(adToDelete.adStatus);
 
+    // La ficha se avisa siempre: un anuncio oculto también tiene dirección
+    const tagsToRevalidate = adToDelete.slug ? [`ad-${adToDelete.slug}`] : [];
+
     if (wasVisible) {
-      const tagsToRevalidate = [
+      tagsToRevalidate.push(
         "home-data",
         "ads-list",
+        "inventory-zones",
         "filter-stats",
         "similar-ads",
-      ];
+      );
 
       if (adToDelete.featuredOnMain) {
         tagsToRevalidate.push("featured-ads");
       }
+    }
 
+    if (tagsToRevalidate.length > 0) {
       revalidateWeb(tagsToRevalidate).catch((err) =>
         console.error("❌ Falló revalidación en background (borrado):", err),
       );
@@ -1874,6 +1948,8 @@ const adUpdateImageOrder = async (req, res, next) => {
         message: "No se encontró el anuncio con el ID proporcionado.",
       });
     }
+
+    notifyAdImagesChanged(updatedAd, from);
 
     // 6. Enviamos la respuesta con el anuncio actualizado
     return res.status(200).json(updatedAd);
