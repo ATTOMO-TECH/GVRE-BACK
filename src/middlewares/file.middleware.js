@@ -30,6 +30,11 @@ const s3 = new S3Client({
   },
 });
 
+// Tiempo que se puede guardar un archivo antes de volver a pedirlo (30 días; sin
+// esto es 1 hora). Es seguro porque el nombre lleva la fecha de subida: una foto
+// nueva siempre tiene una dirección nueva.
+const UPLOAD_CACHE_CONTROL = "public, max-age=2592000";
+
 const VALID_FILE_TYPES = ["image/png", "image/jpg", "image/jpeg", "video/mp4"];
 
 const ImageFilter = (req, file, cb) => {
@@ -57,6 +62,7 @@ const upload = multer({
     s3: s3,
     bucket: BUCKET_NAME,
     acl: "public-read",
+    cacheControl: UPLOAD_CACHE_CONTROL,
     metadata: (req, file, cb) => {
       cb(null, { fieldname: file.fieldname });
     },
@@ -74,6 +80,7 @@ const uploadFiles = multer({
     s3: s3,
     bucket: BUCKET_NAME,
     acl: "public-read",
+    cacheControl: UPLOAD_CACHE_CONTROL,
     metadata: (req, data, cb) => {
       cb(null, { fieldname: data.fieldname });
     },
