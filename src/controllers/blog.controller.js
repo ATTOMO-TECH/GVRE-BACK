@@ -119,7 +119,7 @@ const createBlog = async (req, res) => {
     const blogStored = await blog.save();
 
     // 🚀 ACTUALIZADO: Fire & Forget con un array
-    revalidateWeb(["get-blogs"]).catch((err) =>
+    revalidateWeb(["get-blogs", `blog-${blogStored.slug}`]).catch((err) =>
       console.error("❌ Falló revalidación en background (createBlog):", err),
     );
 
@@ -195,7 +195,10 @@ const updateBlog = async (req, res) => {
       return res.status(404).send({ msg: "No se encontró el blog" });
     }
 
-    revalidateWeb(["get-blogs", `blog-${blogUpdated.slug}`]).catch((err) =>
+    // Al cambiar el título cambia la dirección: se avisa también la antigua
+    const blogTags = new Set(["get-blogs", `blog-${blogUpdated.slug}`]);
+    if (currentBlog?.slug) blogTags.add(`blog-${currentBlog.slug}`);
+    revalidateWeb([...blogTags]).catch((err) =>
       console.error("❌ Falló revalidación en background (updateBlog):", err),
     );
 

@@ -272,7 +272,8 @@ const consultantUpdate = async (req, res, next) => {
       updatedConsultant.consultantPassword = undefined;
     }
 
-    revalidateWeb(["team"]).catch((err) =>
+    // "ad-details": la ficha de cada anuncio muestra los datos del consultor
+    revalidateWeb(["team", "ad-details"]).catch((err) =>
       console.error(
         "❌ Falló revalidación en background (consultantUpdate):",
         err,
@@ -381,7 +382,8 @@ const consultantDelete = async (req, res, next) => {
 
     await Consultant.findByIdAndDelete(id);
 
-    revalidateWeb(["team"]).catch((err) =>
+    // "ad-details": la ficha de cada anuncio muestra los datos del consultor
+    revalidateWeb(["team", "ad-details"]).catch((err) =>
       console.error(
         "❌ Falló revalidación en background (consultantDelete):",
         err,
